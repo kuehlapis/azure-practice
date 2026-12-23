@@ -230,3 +230,5 @@ __marimo__/
 # Azure Functions local settings and Terraform variables can hold secrets
 local.settings.json
 *.tfvars
+
+example/
