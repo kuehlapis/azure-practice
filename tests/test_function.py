@@ -10,7 +10,7 @@ from azure.core.exceptions import ResourceNotFoundError
 sys.path.insert(0, str(Path(__file__).parents[1] / "function"))
 os.environ["GEMINI_API_KEY"] = "test-key"
 import function_app  # noqa: E402
-from portfolio_tracker.screenshots import ReadError  # noqa: E402
+from screenshots import ReadError  # noqa: E402
 
 NAME = "7/" + "a" * 32 + ".jpg"
 JPEG = b"\xff\xd8\xff" + b"x" * 10 + b"\xff\xd9"

@@ -21,7 +21,7 @@ Browser ─PUT jpeg─► Blob tradebook-uploads/{user_id}/{read_id}.jpg
 Browser ─GET /api/screenshots/{id} (poll)─► TradeBook ─GET /api/screenshots/{user_id}/{read_id}─► Function ─► Table
 ```
 
-The Function installs TradeBook's backend from git (pinned commit in `function/requirements.txt`) and calls `portfolio_tracker.screenshots.read_screenshot` unchanged. Bump the pin when TradeBook's reader changes.
+The Function carries its own copy of TradeBook's reader (`function/screenshots.py` + `prompt.yml`, copied from commit d1245ed) and does not install TradeBook. Changes to the reader are made here and deploy on their own.
 
 ## Decisions (with reasons) — don't reopen without the user
 
@@ -91,5 +91,5 @@ Pushed to `main` via PR #1 (branch `feat/azure`). README and this file were upda
 ## Known risks
 
 - Daily limit is counted when the upload link is issued; an unused link still costs a read.
-- `requirements.txt` pins TradeBook commit `337ea84`; prompt changes in TradeBook don't reach Azure until bumped.
+- `function/screenshots.py` is a copy of TradeBook's reader (commit d1245ed). The two can drift; change the Function's copy here.
 - Owner-level identities: none in CI now (GitHub has Website Contributor only). Keep it that way.

@@ -23,7 +23,7 @@ Failed reads retry up to 5 times, then go to the poison queue, where `give_up()`
 
 | Path | What it is |
 |---|---|
-| `function/` | The Azure Function (Python 3.12, Flex Consumption). It installs TradeBook's backend from git, pinned to a commit, so the Gemini reader isn't copied. Bump the pin when TradeBook's reader changes |
+| `function/` | The Azure Function (Python 3.12, Flex Consumption). Carries its own copy of the Gemini reader (`screenshots.py`, `prompt.yml`), so it builds and deploys without TradeBook |
 | `tests/` | Tests for the Function, with storage and Gemini faked |
 | `.github/workflows/deploy.yml` | Runs the tests on every push and pull request; on `main`, builds on Linux and deploys to `tradebook-fn-ys` |
 | `infra/main.tf` | A Terraform description of a similar setup. **Not applied**: the live resources were made in the portal (see below) |
