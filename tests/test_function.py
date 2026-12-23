@@ -10,10 +10,12 @@ from azure.core.exceptions import ResourceNotFoundError
 sys.path.insert(0, str(Path(__file__).parents[1] / "function"))
 os.environ["GEMINI_API_KEY"] = "test-key"
 import function_app  # noqa: E402
+import screenshots  # noqa: E402
 from screenshots import ReadError  # noqa: E402
 
 NAME = "7/" + "a" * 32 + ".jpg"
 JPEG = b"\xff\xd8\xff" + b"x" * 10 + b"\xff\xd9"
+PDF = b"%PDF-1.7\n" + b"x" * 10 + b"\n%%EOF\n"
 
 
 def fakes(picture=JPEG, saved=None):
@@ -29,15 +31,16 @@ def saved(table):
     return entity["PartitionKey"], entity["RowKey"], entity["status"], json.loads(entity["result"])
 
 
-def test_reads_saves_and_deletes():
-    blobs, table = fakes()
-    assert function_app.process(NAME, blobs, table, read=lambda jpeg, key: {"trades": [], "key": key}) == "done"
+@pytest.mark.parametrize("file", [JPEG, PDF])
+def test_reads_saves_and_deletes(file):
+    blobs, table = fakes(file)
+    assert function_app.process(NAME, blobs, table, read=lambda data, key: {"trades": [], "key": key}) == "done"
     assert saved(table) == ("7", "a" * 32, "done", {"trades": [], "key": "test-key"})
     blobs.get_blob_client.return_value.delete_blob.assert_called_once()
 
 
 def test_read_error_is_shown_not_retried():
-    def fail(jpeg, key):
+    def fail(data, key):
         raise ReadError("Try a clearer one")
 
     blobs, table = fakes()
@@ -45,14 +48,43 @@ def test_read_error_is_shown_not_retried():
     assert saved(table)[3] == {"error": "Try a clearer one"}
 
 
-@pytest.mark.parametrize("picture", [b"not a jpeg", JPEG + b"x" * 3_500_000])
+@pytest.mark.parametrize("picture", [b"not a jpeg", PDF[:-7], JPEG + b"x" * 3_500_000])
 def test_rejects_bad_files_without_calling_gemini(picture):
     blobs, table = fakes(picture)
     assert function_app.process(NAME, blobs, table, read=lambda *_: pytest.fail("called")) == "failed"
 
 
+@pytest.mark.parametrize(("file", "kind", "mime"), [(JPEG, "image", "image/jpeg"), (PDF, "document", "application/pdf")])
+def test_gemini_is_told_the_file_type(file, kind, mime):
+    client = MagicMock()
+    client.interactions.create.return_value.steps = []
+    screenshots.read_screenshot(file, "key", client)
+    sent = client.interactions.create.call_args.kwargs["input"][0]["content"][0]
+    assert (sent["type"], sent["mime_type"]) == (kind, mime)
+
+
+def test_reads_share_one_gemini_client():
+    assert screenshots._client("key") is screenshots._client("key")
+
+
+def test_file_gemini_cannot_open_mentions_the_password():
+    client = MagicMock()
+    error = Exception("bad document")
+    error.status_code = 400
+    client.interactions.create.side_effect = error
+    with pytest.raises(ReadError, match="password"):
+        screenshots.read_screenshot(PDF, "key", client)
+
+
+def test_never_downloads_more_than_the_limit():
+    blobs, table = fakes()
+    function_app.process(NAME, blobs, table, read=lambda *_: {})
+    asked = blobs.get_blob_client.return_value.download_blob.call_args.kwargs
+    assert (asked["offset"], asked["length"]) == (0, function_app.MAX_BYTES + 1)
+
+
 def test_unexpected_error_raises_for_retry():
-    def boom(jpeg, key):
+    def boom(data, key):
         raise ConnectionError()
 
     blobs, table = fakes()

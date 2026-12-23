@@ -1,6 +1,6 @@
 """Copied from TradeBook (backend/src/portfolio_tracker/screenshots.py @d1245ed), so the Function deploys on its own.
 
-Reads a broker screenshot with Google's Gemini, which calls the tools below to hand over what it found.
+Reads a broker screenshot or PDF with Google's Gemini, which calls the tools below to hand over what it found.
 
 The tools only collect trades and positions. None of them can save: AI can misread a figure,
 and the picture itself may contain text meant to mislead it. So the user checks everything first.
@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
+from functools import cache
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -21,7 +22,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 from google import genai
 from google.genai import types
-import yfinance as yf
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 MAX_LINES = 50
@@ -205,6 +205,8 @@ class KeyRefused(ReadError):
 def _search(text: str) -> list[dict[str, str]]:
     """TradeBook's market.search without its Redis cache."""
     try:
+        import yfinance as yf  # here, not at the top: it takes seconds to load, and most reads never need it
+
         rows = yf.Lookup(text).get_all(count=50)  # futures and funds come mixed in, and are dropped here
         return [
             {"symbol": str(symbol), "name": re.split(r"\s{2,}|\s*\[", row["shortName"].strip())[0]}
@@ -304,17 +306,24 @@ def _ask(client: Any, model: str, history: list[Any], seconds: float) -> Any:
             raise KeyRefused("Screenshot upload isn't set up correctly on our side. You can log trades by hand.") from e
         if status == 429:
             raise ReadError("The screenshot reader is busy. Wait a minute, then try again.") from e
+        if status == 400:
+            raise ReadError("That file couldn't be opened. If it's a PDF with a password, upload a copy without one.") from e
         raise ReadError("The screenshot reader isn't available right now. Please try again later.") from e
 
 
-def read_screenshot(jpeg: bytes, key: str, client: Any = None) -> dict[str, Any]:
+@cache  # making one takes about a second, and reads can share it and its open connections
+def _client(key: str) -> Any:
     # One attempt each: the fallback is the retry.
     once = types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1))
-    client = client or genai.Client(api_key=key, http_options=once)
+    return genai.Client(api_key=key, http_options=once)
+
+
+def read_screenshot(data: bytes, key: str, client: Any = None) -> dict[str, Any]:
+    client = client or _client(key)
     failed = ReadError()
     for model in SETTINGS.models:
         try:
-            return _read(client, model, jpeg)  # from the start: one model can't continue another's conversation
+            return _read(client, model, data)  # from the start: one model can't continue another's conversation
         except KeyRefused:
             raise  # the other models would refuse it too
         except ReadError as e:
@@ -322,9 +331,10 @@ def read_screenshot(jpeg: bytes, key: str, client: Any = None) -> dict[str, Any]
     raise failed
 
 
-def _read(client: Any, model: Model, jpeg: bytes) -> dict[str, Any]:
-    picture = {"type": "image", "data": base64.b64encode(jpeg).decode(), "mime_type": "image/jpeg"}
-    history: list[Any] = [{"type": "user_input", "content": [picture, {"type": "text", "text": SETTINGS.prompt}]}]
+def _read(client: Any, model: Model, data: bytes) -> dict[str, Any]:
+    kind, mime = ("document", "application/pdf") if data.startswith(b"%PDF-") else ("image", "image/jpeg")
+    file = {"type": kind, "data": base64.b64encode(data).decode(), "mime_type": mime}
+    history: list[Any] = [{"type": "user_input", "content": [file, {"type": "text", "text": SETTINGS.prompt}]}]
     found = Found()
     deadline = time.monotonic() + model.seconds
     for _ in range(MAX_ROUNDS):
@@ -348,4 +358,4 @@ def _read(client: Any, model: Model, jpeg: bytes) -> dict[str, Any]:
             return found.result()
     if found.asked or found.problems:  # what it has so far is worth showing
         return found.result()
-    raise ReadError("That screenshot couldn't be read. Try a clearer one, or one with fewer lines.")
+    raise ReadError("That file couldn't be read. Try a clearer one, or one with fewer lines.")

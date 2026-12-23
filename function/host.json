@@ -8,6 +8,7 @@
   "extensions": {
     "queues": {
       "batchSize": 4,
+      "maxPollingInterval": "00:00:02",
       "maxDequeueCount": 5,
       "visibilityTimeout": "00:00:30"
     }

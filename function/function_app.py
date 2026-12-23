@@ -1,4 +1,4 @@
-"""Reads TradeBook screenshots in the background.
+"""Reads TradeBook screenshots and PDFs in the background.
 
 Browser uploads tradebook-uploads/{user_id}/{read_id}.jpg with a SAS link -> Event Grid -> queue "tradebook-screenshots"
 -> read() below. The result lands in table "tradebookscreenshot" (PartitionKey user_id, RowKey read_id). TradeBook on Render gets upload links and
@@ -11,6 +11,7 @@ import os
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from typing import Any
 
 import azure.functions as func
@@ -25,16 +26,18 @@ CONTAINER = "tradebook-uploads"
 QUEUE = "tradebook-screenshots"  # the runtime moves failures to QUEUE + "-poison"
 TABLE = "tradebookscreenshot"
 MAX_BYTES = 3_500_000  # same limit as TradeBook's own upload endpoint
-NAME = re.compile(r"^(\d{1,12})/([0-9a-f]{32})\.jpg$")  # {user_id}/{uuid4 hex}.jpg, as TradeBook hands out
+NAME = re.compile(r"^(\d{1,12})/([0-9a-f]{32})\.jpg$")  # {user_id}/{uuid4 hex}.jpg, as TradeBook hands out. A PDF gets the same name: its bytes tell
 
 app = func.FunctionApp()
 _credential = DefaultAzureCredential()
 
 
+@cache  # shared by all calls, so connections stay open
 def _blobs() -> BlobServiceClient:
     return BlobServiceClient(os.environ["STORAGE_BLOB_URL"], credential=_credential)
 
 
+@cache
 def _table() -> Any:
     return TableServiceClient(os.environ["STORAGE_TABLE_URL"], credential=_credential).get_table_client(TABLE)
 
@@ -61,29 +64,33 @@ def process(name: str, blobs: Any, table: Any, read: Any = screenshots.read_scre
 
     blob = blobs.get_blob_client(CONTAINER, name)
     try:
-        jpeg = blob.download_blob(max_concurrency=1).readall()
+        # One byte over the limit is enough to reject it: a huge upload must not fill the memory.
+        data = blob.download_blob(offset=0, length=MAX_BYTES + 1, max_concurrency=1).readall()
     except ResourceNotFoundError:
         return "ignored"  # already processed and deleted
     # The SAS link can't cap size or type, so check here what TradeBook checks for direct uploads.
-    if len(jpeg) > MAX_BYTES:
-        status, body = "failed", {"error": "That image is too large"}
-    elif not (jpeg.startswith(b"\xff\xd8\xff") and jpeg.endswith(b"\xff\xd9")):
-        status, body = "failed", {"error": "That file isn't a complete JPEG image"}
+    if len(data) > MAX_BYTES:
+        status, body = "failed", {"error": "That file is too large"}
+    elif not (
+        (data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9"))
+        or (data.startswith(b"%PDF-") and b"%%EOF" in data[-1024:])  # some PDFs have a few bytes after the end mark
+    ):
+        status, body = "failed", {"error": "That file isn't a complete JPEG image or PDF"}
     else:
         try:
-            status, body = "done", read(jpeg, os.environ["GEMINI_API_KEY"])
+            status, body = "done", read(data, os.environ["GEMINI_API_KEY"])
         except screenshots.ReadError as e:  # the message is safe to show; retrying won't help
             status, body = "failed", {"error": str(e)}
     # 32K characters is Table Storage's limit for one text property; 50 lines fit easily.
     table.upsert_entity(
         {"PartitionKey": user_id, "RowKey": read_id, "status": status, "result": json.dumps(body)}, mode=UpdateMode.REPLACE
     )
-    blob.delete_blob()  # the picture holds the user's finances: keep it no longer than needed
+    blob.delete_blob()  # the file holds the user's finances: keep it no longer than needed
     return status
 
 
 def upload_link(user_id: int, blobs: Any) -> dict[str, str]:
-    """A link that can create this one picture, once, for a few minutes. It can't read, list or overwrite anything."""
+    """A link that can create this one file, once, for a few minutes. It can't read, list or overwrite anything."""
     read_id = uuid.uuid4().hex
     name = f"{user_id}/{read_id}.jpg"
     start = datetime.now(UTC) - timedelta(minutes=5)  # the browser's clock may be behind

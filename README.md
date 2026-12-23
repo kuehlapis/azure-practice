@@ -1,4 +1,4 @@
-# TradeBook on Azure: background screenshot reads
+# TradeBook on Azure: background screenshot and PDF reads
 
 Moves TradeBook's slow screenshot reading (Gemini, 10–30 s) off Render into an event-driven Azure pipeline. Every read uses the project's Gemini key; users don't bring their own.
 
@@ -13,8 +13,8 @@ Browser --(SAS link, create-only)--> Blob  tradebook-uploads/{user_id}/{read_id}
 ```
 
 1. TradeBook checks the user's login and daily limit, then asks the Function (`POST /api/uploads/{user_id}`) for an upload link.
-2. The browser uploads the JPEG straight to Blob Storage with that link: one file, create-only, valid 10 minutes.
-3. Event Grid puts a message on the queue. The Function downloads the picture, checks it's a complete JPEG under 3.5 MB, reads it with Gemini, saves the result in the table and deletes the picture.
+2. The browser uploads the JPEG or PDF straight to Blob Storage with that link: one file, create-only, valid 10 minutes.
+3. Event Grid puts a message on the queue. The Function downloads the file, checks it's a complete JPEG or PDF under 3.5 MB (by its contents: the name ends in `.jpg` either way), reads it with Gemini, saves the result in the table and deletes the file.
 4. The browser polls TradeBook, which asks the Function (`GET /api/screenshots/{user_id}/{read_id}`): `pending`, `done` with the trades, or `failed` with a message.
 
 Failed reads retry up to 5 times, then go to the poison queue, where `give_up()` marks them failed. A repeated message is skipped.
@@ -50,7 +50,7 @@ Function App settings: `AZURE_CLIENT_ID` (the Function's identity), `STORAGE_BLO
 - TradeBook backend: `POST /api/screenshots/uploads` (counts the daily limit, returns `{id, url}`) and `GET /api/screenshots/{id}`.
 - TradeBook frontend:
   1. `POST /api/screenshots/uploads`, which returns `{id, url}`.
-  2. `PUT url` with the JPEG and the header `x-ms-blob-type: BlockBlob`.
+  2. `PUT url` with the JPEG or PDF and the header `x-ms-blob-type: BlockBlob`.
   3. Poll `GET /api/screenshots/{id}` every 2 seconds until `status` is `done` or `failed`.
 
 `tradebook/screenshot-uploads.patch` is an earlier draft of the backend part and is out of date: it still has the user's-own-key route. Don't apply it.
