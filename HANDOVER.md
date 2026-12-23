@@ -13,9 +13,9 @@ Roadmap from the user: (1) screenshot pipeline (in progress), (2) timer Function
 ```
 Browser ─POST /api/screenshots/uploads─► TradeBook (login + daily limit) ─POST /api/uploads/{user_id}─► Function (function key)
         ◄──────────── {id, url}: user delegation SAS, create-only, one blob, 10 min ◄──────────────────────┘
-Browser ─PUT jpeg─► Blob tradebook-uploads/{user_id}/{read_id}.jpg
+Browser ─PUT jpeg or pdf─► Blob tradebook-uploads/{user_id}/{read_id}.jpg
           Event Grid (BlobCreated, subject filter) ─► Queue tradebook-screenshots ─► Function read()
-             read(): skip if row done/failed → download → check JPEG + 3.5 MB → screenshots.read_screenshot (Gemini)
+             read(): skip if row done/failed → download → check JPEG/PDF + 3.5 MB → screenshots.read_screenshot (Gemini)
                      → upsert Table tradebookscreenshot row {status, result} → delete blob
              5 failures ─► tradebook-screenshots-poison ─► give_up(): row = failed, delete blob
 Browser ─GET /api/screenshots/{id} (poll)─► TradeBook ─GET /api/screenshots/{user_id}/{read_id}─► Function ─► Table
