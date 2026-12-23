@@ -63,6 +63,27 @@ def test_gemini_is_told_the_file_type(file, kind, mime):
     assert (sent["type"], sent["mime_type"]) == (kind, mime)
 
 
+def trade(time):
+    return screenshots.ReadTrade(
+        symbol="TSLA", side="SELL", quantity="4", price="238.50", amount=None, fee=None, currency=None,
+        date="2023-11-14", time=time, zone="America/New_York",
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("time", "at"), [("18:02:14", "2023-11-14T23:02:14+00:00"), ("18:02", "2023-11-14T23:02:00+00:00")]
+)
+def test_trade_time_keeps_seconds_if_shown(time, at):
+    result = screenshots.Found(trades=[trade(time)]).result()["trades"][0]
+    assert (result["time"], result["at"]) == (time, at)
+
+
+@pytest.mark.parametrize("time", ["9:26", "24:00", "18:02:60", "6:02 PM"])
+def test_bad_time_goes_back_to_the_model(time):
+    with pytest.raises(ValueError):
+        trade(time)
+
+
 def test_reads_share_one_gemini_client():
     assert screenshots._client("key") is screenshots._client("key")
 

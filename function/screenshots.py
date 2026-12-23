@@ -46,11 +46,6 @@ def _day(text: str) -> str:
     return text
 
 
-def _clock(text: str) -> str:
-    datetime.strptime(text, "%H:%M")
-    return text
-
-
 def _zone(text: str) -> str:
     try:
         ZoneInfo(text)
@@ -62,6 +57,13 @@ def _zone(text: str) -> str:
 Number = Annotated[str, AfterValidator(_number)]  # text, not a number: a float could change the digits
 Symbol = Annotated[str, Field(pattern=r"^[A-Za-z0-9.\-^=]{1,20}$")]
 Currency = Annotated[str, Field(pattern=r"^[A-Z]{3}$", description="Three-letter code of the price")]
+Clock = Annotated[
+    str,
+    Field(
+        pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$",
+        description="When it was filled: 24-hour HH:MM:SS, or HH:MM if no seconds are shown",
+    ),
+]
 Broker = Annotated[str, Field(max_length=40)]
 
 
@@ -98,8 +100,8 @@ class ReadTrade(Strict):
     amount: Annotated[Number, Field(description="Total value of the trade, if the picture shows it")] | None
     fee: Number | None
     currency: Currency | None
-    date: Annotated[str, AfterValidator(_day), Field(description="YYYY-MM-DD")] | None
-    time: Annotated[str, AfterValidator(_clock), Field(description="24-hour HH:MM")] | None
+    date: Annotated[str, AfterValidator(_day), Field(description="The day it was filled: YYYY-MM-DD")] | None
+    time: Clock | None
     zone: Annotated[str, AfterValidator(_zone), Field(description="IANA time zone, only if one is printed by the time")] | None
 
 

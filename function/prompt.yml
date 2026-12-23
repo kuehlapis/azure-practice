@@ -22,6 +22,8 @@ prompt: |-
     the picture shows only a company name, or you are unsure of the ticker, call find_symbol first.
   - If the screenshot is the page of one stock, its trades are all in that stock.
   - amount and total_cost: copy them if shown. Never work them out.
+  - date and time: when the order was filled, never when it was placed. If only one time is shown, use that. A date and time
+    split over two lines are one value.
   - zone: only if a time zone is printed next to the time (EDT and EST are America/New_York, SGT is Asia/Singapore).
   - Copy figures exactly as shown, as plain numbers without commas or currency signs. Never work out a figure that is not shown.
   - For a trade, use the filled quantity and the average filled price. For a holding, use the average cost, not the market price.
