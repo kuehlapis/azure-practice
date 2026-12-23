@@ -18,7 +18,8 @@ from azure.core.exceptions import ResourceNotFoundError
 from azure.data.tables import TableServiceClient, UpdateMode
 from azure.identity import DefaultAzureCredential
 from azure.storage.blob import BlobSasPermissions, BlobServiceClient, generate_blob_sas
-from portfolio_tracker import screenshots
+
+import screenshots
 
 CONTAINER = "tradebook-uploads"
 QUEUE = "tradebook-screenshots"  # the runtime moves failures to QUEUE + "-poison"

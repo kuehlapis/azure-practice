@@ -21,7 +21,7 @@ Browser ─PUT jpeg─► Blob tradebook-uploads/{user_id}/{read_id}.jpg
 Browser ─GET /api/screenshots/{id} (poll)─► TradeBook ─GET /api/screenshots/{user_id}/{read_id}─► Function ─► Table
 ```
 
-The Function installs TradeBook's backend from git (pinned commit in `function/requirements.txt`) and calls `portfolio_tracker.screenshots.read_screenshot` unchanged. Bump the pin when TradeBook's reader changes.
+The Function carries its own copy of TradeBook's reader (`function/screenshots.py` + `prompt.yml`, copied from commit d1245ed) and does not install TradeBook. Changes to the reader are made here and deploy on their own.
 
 ## Decisions (with reasons) — don't reopen without the user
 
@@ -73,13 +73,11 @@ GitHub repo variables (user says added, not verified — `gh` isn't signed in): 
 | `tradebook/screenshot-uploads.patch` | **Stale**: TradeBook side (two routes + `azure_jobs.py` using urllib with `PT_AZURE_FUNCTION_URL` / `PT_AZURE_FUNCTION_KEY`) but still keeps the own-key route. Regenerate after removing own keys |
 | `HANDOVER.md` | This file |
 
-Nothing is committed yet beyond the initial commit. Everything above is local and uncommitted.
+Pushed to `main` via PR #1 (branch `feat/azure`). README and this file were updated afterwards.
 
 ## Next steps, in order
 
-1. **Commit and push** (ask the user first). Exclude the stale patch. The push runs the first deploy. Watch the Actions tab.
-   - If Azure login fails with "No matching federated identity record found", add a second federated credential with the subject printed in the error (GitHub may send `repo:kuehlapis/azure-practice:environment:production`).
-   - Flex deploy with prebuilt `.python_packages` (no remote build) is untested.
+1. ~~First deploy~~ **Done 2026-12-23**: PR #1 merged, run 51296235922 passed tests, OIDC login (ID-based subject works) and deploy. Azure lists functions `read`, `give_up`, `new_upload`, `get_result`. CodeQL default setup is on (a ruleset on `main` requires code scanning). The stale patch did get committed.
 2. **End-to-end test without the frontend**: user gives themselves Blob Data Contributor + Table Data Reader on `tradebook`, uploads a real screenshot as `tradebook-uploads/1/<32 hex>.jpg`, then reads the row `PartitionKey=1, RowKey=<id>` in `tradebookscreenshot`. Expect `done`, and the blob gone. Logs: Function App → Log stream / App Insights.
 3. **Storage CORS**: allow `PUT` from TradeBook's Render origin (headers `content-type, x-ms-blob-type, x-ms-version, x-ms-date`). Not configured yet; browser uploads fail without it. The user's Render URL is unknown.
 4. **TradeBook changes** (ask where the local checkout is; edit it there, not a scratch clone):
@@ -93,5 +91,5 @@ Nothing is committed yet beyond the initial commit. Everything above is local an
 ## Known risks
 
 - Daily limit is counted when the upload link is issued; an unused link still costs a read.
-- `requirements.txt` pins TradeBook commit `337ea84`; prompt changes in TradeBook don't reach Azure until bumped.
+- `function/screenshots.py` is a copy of TradeBook's reader (commit d1245ed). The two can drift; change the Function's copy here.
 - Owner-level identities: none in CI now (GitHub has Website Contributor only). Keep it that way.
