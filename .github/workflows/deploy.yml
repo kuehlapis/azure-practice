@@ -1,0 +1,45 @@
+name: Azure Function
+
+# The Azure resources were made in the portal, so this only tests and deploys the code.
+# infra/main.tf describes the same setup for a later move to Terraform.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  id-token: write # sign in to Azure with OIDC: no stored password
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with: { python-version: "3.12" }
+      # setup-uv already made and activated .venv for this Python
+      - run: uv pip install -r function/requirements.txt pytest && uv run pytest -q tests
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      # Build here, on Linux like Azure, because the TradeBook dependency comes from git.
+      - run: pip install --target function/.python_packages/lib/site-packages -r function/requirements.txt
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: Azure/functions-action@v1
+        with:
+          app-name: tradebook-fn-ys
+          package: function
+          sku: flexconsumption
