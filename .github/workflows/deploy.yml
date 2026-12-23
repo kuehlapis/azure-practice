@@ -19,7 +19,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with: { python-version: "3.12" }
-      - run: uv venv && uv pip install -r function/requirements.txt pytest && uv run pytest -q tests
+      # setup-uv already made and activated .venv for this Python
+      - run: uv pip install -r function/requirements.txt pytest && uv run pytest -q tests
 
   deploy:
     needs: test
