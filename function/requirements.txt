@@ -1,0 +1,6 @@
+azure-functions
+azure-identity
+azure-storage-blob
+azure-data-tables
+# The reader itself, unchanged. Pinned to a commit: bump it when screenshots.py changes.
+portfolio-tracker @ git+https://github.com/kuehlapis/TradeBook@337ea84b2db2ad4f7265f2c8b68e8c326f74c6fc#subdirectory=backend
