@@ -1,5 +1,7 @@
 # TradeBook on Azure: background screenshot reads
 
+Moves TradeBook's slow screenshot reading (Gemini, 10–30 s) off Render into an event-driven Azure pipeline. Every read uses the project's Gemini key; users don't bring their own.
+
 ```
 Browser --(SAS link, create-only)--> Blob  tradebook-uploads/{user_id}/{read_id}.jpg
                                         | Event Grid (BlobCreated)
@@ -7,46 +9,51 @@ Browser --(SAS link, create-only)--> Blob  tradebook-uploads/{user_id}/{read_id}
                               Queue "tradebook-screenshots" --> Function read()  -- screenshots.read_screenshot (Gemini)
                                         | 5 failures                    |
                                         v                               v
-                         "tradebook-screenshots-poison" --> give_up() --> Table "tradebookscreenshot"  <-- GET /api/screenshots/{id} (Render)
+                         "tradebook-screenshots-poison" --> give_up() --> Table "tradebookscreenshot"  <-- GET result (Render)
 ```
 
-- `function/` is the Azure Function (Python 3.12, Flex Consumption). It installs TradeBook's backend from git, pinned to a commit, so the reader code isn't copied.
-- `infra/main.tf` holds every Azure resource. No storage account keys are used: the Function signs in with a Managed Identity, Event Grid with its own identity, and Render holds only a function key for two HTTP endpoints on the Function: make an upload link, read a result.
-- `tradebook/screenshot-uploads.patch` adds the TradeBook side: `POST /api/screenshots/uploads` and `GET /api/screenshots/{id}`.
-- Each picture is deleted once it has been read. A lifecycle rule also deletes anything left after a day.
+1. TradeBook checks the user's login and daily limit, then asks the Function (`POST /api/uploads/{user_id}`) for an upload link.
+2. The browser uploads the JPEG straight to Blob Storage with that link: one file, create-only, valid 10 minutes.
+3. Event Grid puts a message on the queue. The Function downloads the picture, checks it's a complete JPEG under 3.5 MB, reads it with Gemini, saves the result in the table and deletes the picture.
+4. The browser polls TradeBook, which asks the Function (`GET /api/screenshots/{user_id}/{read_id}`): `pending`, `done` with the trades, or `failed` with a message.
 
-## One-time setup
+Failed reads retry up to 5 times, then go to the poison queue, where `give_up()` marks them failed. A repeated message is skipped.
 
-1. Terraform state storage (one time, any machine that has `az`):
-   ```sh
-   az group create -n tfstate-rg -l southeastasia
-   az storage account create -n <tfstateaccount> -g tfstate-rg --allow-shared-key-access false
-   az storage container create -n tfstate --account-name <tfstateaccount> --auth-mode login
-   ```
-2. GitHub sign-in without a password, using a **user-assigned managed identity** (NTU's tenant blocks app registrations):
-   ```sh
-   az identity create -n tradebook-github -g tfstate-rg
-   # federated credentials for subjects repo:<you>/azure-practice:environment:production and :pull_request
-   az identity federated-credential create --identity-name tradebook-github -g tfstate-rg -n prod \
-     --issuer https://token.actions.githubusercontent.com --subject repo:<you>/azure-practice:environment:production
-   ```
-   Give it **Owner** on the subscription and **Storage Blob Data Contributor** on the state account.
-3. Repo variables: `AZURE_CLIENT_ID` (the identity's clientId), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `TFSTATE_RG`, `TFSTATE_ACCOUNT`.
-4. Push to `main`. CI runs the tests, then `terraform apply`, then deploys the Function.
-5. Store the Gemini key in Key Vault. Its value never passes through Terraform:
-   `az keyvault secret set --vault-name <key_vault_name output> -n gemini-api-key --value <key>`
-6. Render: set `PT_AZURE_FUNCTION_URL` (from `terraform output render_env`) and `PT_AZURE_FUNCTION_KEY`
-   (`az functionapp keys list -n <function_app_name> -g tradebook-rg --query functionKeys.default -o tsv`).
-7. TradeBook: `git apply screenshot-uploads.patch`, then update the frontend (below).
+## What's in this repo
 
-## Frontend flow (not written yet)
+| Path | What it is |
+|---|---|
+| `function/` | The Azure Function (Python 3.12, Flex Consumption). It installs TradeBook's backend from git, pinned to a commit, so the Gemini reader isn't copied. Bump the pin when TradeBook's reader changes |
+| `tests/` | Tests for the Function, with storage and Gemini faked |
+| `.github/workflows/deploy.yml` | Runs the tests on every push and pull request; on `main`, builds on Linux and deploys to `tradebook-fn-ys` |
+| `infra/main.tf` | A Terraform description of a similar setup. **Not applied**: the live resources were made in the portal (see below) |
+| `HANDOVER.md` | Full state, decisions and next steps |
 
-With the shared key and `shared: true`:
-1. `POST /api/screenshots/uploads` returns `{id, url}`.
-2. `PUT url`, with the JPEG body and the header `x-ms-blob-type: BlockBlob`.
-3. Poll `GET /api/screenshots/{id}` every 2 seconds until `status` is `done` (the trades are in the reply) or `failed` (`error`).
+## Azure resources (resource group `tradebook-rg`, Southeast Asia)
 
-Users who use their own Gemini key keep the existing direct `POST /api/screenshots` route. Their key is never put on the queue.
+Built by hand in the portal on an Azure for Students subscription. No storage account keys and no stored passwords: everything signs in with a managed identity.
+
+| Resource | Name | Signs in with / allowed to |
+|---|---|---|
+| Storage account | `tradebook` | Shared key access off. Container `tradebook-uploads`, queues `tradebook-screenshots` and `-poison`, table `tradebookscreenshot` |
+| Event Grid topic | `tradebook-storage-events` | Own identity; may only send queue messages |
+| Key Vault | `tradebook-kv-ys` | Holds `gemini-api-key` |
+| Function App | `tradebook-fn-ys` | Identity `tradebook-fn-ys-uami`: blob, queue and table data roles; reads Key Vault secrets |
+| GitHub identity | `tradebook-github` | OIDC from this repo's `production` environment; may only deploy to `tradebook-fn-ys` |
+
+Function App settings: `AZURE_CLIENT_ID` (the Function's identity), `STORAGE_BLOB_URL`, `STORAGE_TABLE_URL`, and `GEMINI_API_KEY` as a Key Vault reference.
+
+## Connecting TradeBook (not done yet)
+
+- Render environment: `PT_AZURE_FUNCTION_URL=https://<function host>/api` and `PT_AZURE_FUNCTION_KEY` (Function App → App keys).
+- Storage CORS: allow `PUT` from TradeBook's site.
+- TradeBook backend: `POST /api/screenshots/uploads` (counts the daily limit, returns `{id, url}`) and `GET /api/screenshots/{id}`.
+- TradeBook frontend:
+  1. `POST /api/screenshots/uploads`, which returns `{id, url}`.
+  2. `PUT url` with the JPEG and the header `x-ms-blob-type: BlockBlob`.
+  3. Poll `GET /api/screenshots/{id}` every 2 seconds until `status` is `done` or `failed`.
+
+`tradebook/screenshot-uploads.patch` is an earlier draft of the backend part and is out of date: it still has the user's-own-key route. Don't apply it.
 
 ## Tests
 
