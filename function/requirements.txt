@@ -3,6 +3,8 @@ azure-identity
 azure-storage-blob
 azure-data-tables
 google-genai>=3.12.0
+pdfplumber>=0.11
 pydantic>=2.14.4
+pypdf[crypto]>=7.4.2
 pyyaml>=6.0.4
 yfinance>=1.8.0

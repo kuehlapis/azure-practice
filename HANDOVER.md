@@ -15,7 +15,7 @@ Browser ─POST /api/screenshots/uploads─► TradeBook (login + daily limit) �
         ◄──────────── {id, url}: user delegation SAS, create-only, one blob, 10 min ◄──────────────────────┘
 Browser ─PUT jpeg or pdf─► Blob tradebook-uploads/{user_id}/{read_id}.jpg
           Event Grid (BlobCreated, subject filter) ─► Queue tradebook-screenshots ─► Function read()
-             read(): skip if row done/failed → download → check JPEG/PDF + 3.5 MB → screenshots.read_screenshot (Gemini)
+             read(): claim the row (status reading), skip if another message has it or it's done/failed → download → check JPEG/PDF + 3.5 MB → screenshots.read_screenshot (Gemini)
                      → upsert Table tradebookscreenshot row {status, result} → delete blob
              5 failures ─► tradebook-screenshots-poison ─► give_up(): row = failed, delete blob
 Browser ─GET /api/screenshots/{id} (poll)─► TradeBook ─GET /api/screenshots/{user_id}/{read_id}─► Function ─► Table
@@ -65,7 +65,7 @@ GitHub repo variables (user says added, not verified — `gh` isn't signed in): 
 | Path | State |
 |---|---|
 | `function/function_app.py` | Queue triggers `read`, `give_up`; HTTP `POST uploads/{user_id}`, `GET screenshots/{user_id}/{read_id}` (function key). Names in constants `CONTAINER`, `QUEUE`, `TABLE` |
-| `function/host.json`, `requirements.txt` | batchSize 4, maxDequeueCount 5, timeout 5 min |
+| `function/host.json`, `requirements.txt` | batchSize 2, maxDequeueCount 5, timeout 10 min (reading stops after 8) |
 | `tests/test_function.py` | 13 tests, all pass: `uv venv && uv pip install -r function/requirements.txt pytest && uv run pytest -q tests` |
 | `.github/workflows/deploy.yml` | Tests on push/PR; on `main`, builds packages on Linux into `function/.python_packages` and deploys with `Azure/functions-action` (`sku: flexconsumption`). No Terraform |
 | `infra/main.tf` | Validates, never applied. Differs from the portal build: system-assigned identity, random-suffix names, own Key Vault |
@@ -86,7 +86,7 @@ Pushed to `main` via PR #1 (branch `feat/azure`). README and this file were upda
    - add the two routes + `azure_jobs.py`, and the frontend upload → PUT → poll flow
    - Render env: `PT_AZURE_FUNCTION_URL=https://<function host>/api`, `PT_AZURE_FUNCTION_KEY` from `az functionapp keys list`
 5. Update `README.md` to the portal build; decide Terraform's future (import or delete).
-6. Production gaps: alert on poison queue length, staging environment, SAS can't cap upload size (lifecycle rule exists only in Terraform — add one in the portal: delete blobs in `tradebook-uploads/` after 1 day), duplicate check is not atomic (rare double Gemini call).
+6. Production gaps: alert on poison queue length, staging environment, SAS can't cap upload size (lifecycle rule exists only in Terraform — add one in the portal: delete blobs in `tradebook-uploads/` after 1 day), results never expire in the table.
 
 ## Known risks
 
