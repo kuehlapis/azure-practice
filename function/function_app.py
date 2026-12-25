@@ -10,16 +10,18 @@ import logging
 import os
 import re
 import uuid
+import zlib
 from datetime import UTC, datetime, timedelta
-from functools import cache
+from functools import cache, partial
 from typing import Any
 
 import azure.functions as func
-from azure.core.exceptions import ResourceNotFoundError
+from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
 from azure.data.tables import TableServiceClient, UpdateMode
 from azure.identity import DefaultAzureCredential
 from azure.storage.blob import BlobSasPermissions, BlobServiceClient, generate_blob_sas
 
+import formats
 import screenshots
 
 CONTAINER = "tradebook-uploads"
@@ -49,18 +51,37 @@ def _blob_name(message: func.QueueMessage) -> str | None:
     return subject[len(prefix) :] if subject.startswith(prefix) else None
 
 
-def process(name: str, blobs: Any, table: Any, read: Any = screenshots.read_screenshot) -> str:
+def _pack(body: Any) -> dict[str, Any]:
+    """Table Storage takes 32K characters or 64 KB in one property, so a long result is compressed and cut up."""
+    text = json.dumps(body)
+    if len(text) <= 32_000:
+        return {"result": text}
+    packed = zlib.compress(text.encode())
+    return {f"result{i}": packed[start : start + 64_000] for i, start in enumerate(range(0, len(packed), 64_000))}
+
+
+def _unpack(entity: Any) -> Any:
+    if "result" in entity:
+        return json.loads(entity["result"])
+    packed = b"".join(entity[f"result{i}"] for i in range(sum(k.startswith("result") for k in entity)))
+    return json.loads(zlib.decompress(packed))
+
+
+def process(name: str, blobs: Any, table: Any, read: Any = screenshots.read_screenshot, message_id: str = "") -> str:
     """Reads one upload and saves the outcome. Returns the status written. Raises only for errors worth a retry."""
     match = NAME.match(name)
     if not match:
         logging.warning("Ignoring unexpected blob %s", name)  # only TradeBook's SAS links can write here, so this is a bug
         return "ignored"
     user_id, read_id = match.groups()
+    # Event Grid and queues deliver at least once, so the first message claims the read. When the same message comes back, its
+    # earlier try has failed, and it may go on.
     try:
-        if table.get_entity(user_id, read_id)["status"] in ("done", "failed"):
-            return "skipped"  # Event Grid and queues deliver at least once
-    except ResourceNotFoundError:
-        pass
+        table.create_entity({"PartitionKey": user_id, "RowKey": read_id, "status": "reading", "message": message_id})
+    except ResourceExistsError:
+        row = table.get_entity(user_id, read_id)
+        if row["status"] != "reading" or row["message"] != message_id:
+            return "skipped"
 
     blob = blobs.get_blob_client(CONTAINER, name)
     try:
@@ -81,9 +102,8 @@ def process(name: str, blobs: Any, table: Any, read: Any = screenshots.read_scre
             status, body = "done", read(data, os.environ["GEMINI_API_KEY"])
         except screenshots.ReadError as e:  # the message is safe to show; retrying won't help
             status, body = "failed", {"error": str(e)}
-    # 32K characters is Table Storage's limit for one text property; 50 lines fit easily.
     table.upsert_entity(
-        {"PartitionKey": user_id, "RowKey": read_id, "status": status, "result": json.dumps(body)}, mode=UpdateMode.REPLACE
+        {"PartitionKey": user_id, "RowKey": read_id, "status": status, **_pack(body)}, mode=UpdateMode.REPLACE
     )
     blob.delete_blob()  # the file holds the user's finances: keep it no longer than needed
     return status
@@ -113,7 +133,9 @@ def result(user_id: int, read_id: str, table: Any) -> dict[str, Any]:
         entity = table.get_entity(str(user_id), read_id)
     except ResourceNotFoundError:
         return {"status": "pending"}
-    return {"status": entity["status"], **json.loads(entity["result"])}
+    if entity["status"] == "reading":
+        return {"status": "pending"}
+    return {"status": entity["status"], **_unpack(entity)}
 
 
 def _json(body: Any, status: int = 200) -> func.HttpResponse:
@@ -138,7 +160,8 @@ def get_result(req: func.HttpRequest) -> func.HttpResponse:
 def read(message: func.QueueMessage) -> None:
     name = _blob_name(message)
     if name:
-        logging.info("Screenshot %s: %s", name, process(name, _blobs(), _table()))
+        reader = partial(screenshots.read_screenshot, quick=partial(formats.read, _table()))
+        logging.info("Screenshot %s: %s", name, process(name, _blobs(), _table(), reader, message.id))
 
 
 @app.queue_trigger(arg_name="message", queue_name=QUEUE + "-poison", connection="AzureWebJobsStorage")
